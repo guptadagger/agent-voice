@@ -1,3 +1,21 @@
+/** Prefer this desktop's history. Older builds only recorded visits on the server. */
+export function startupThreadKey(
+  visits: readonly string[],
+  candidates: readonly { key: string; openedAt: number }[],
+) {
+  const available = new Set(candidates.map((candidate) => candidate.key));
+  if (visits.length) return visits.find((key) => available.has(key)) ?? null;
+  let newest = 0;
+  let key: string | null = null;
+  for (const candidate of candidates) {
+    if (candidate.openedAt > newest) {
+      newest = candidate.openedAt;
+      key = candidate.key;
+    }
+  }
+  return key;
+}
+
 export const RECENT_THREAD_LIMIT = 10;
 
 interface RecentThreadFillCandidate {

@@ -1,4 +1,5 @@
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
+import { ListenerSettings } from "./ListenerSettings";
 import { ReadAloudSettingsSection } from "./ReadAloudSettingsSection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -2119,6 +2120,13 @@ export function VoiceSettingsPanel() {
           ) : null}
         </AdvancedSettings>
       </SettingsSection>
+      {window.desktopBridge?.appleSpeech?.classifySpeech && (
+        <SettingsSection id="voice-listen" title={gt`Listen & route`}>
+          <div className="p-4">
+            <ListenerSettings />
+          </div>
+        </SettingsSection>
+      )}
       <ReadAloudSettingsSection />
     </SettingsPageContainer>
   );

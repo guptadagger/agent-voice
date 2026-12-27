@@ -2,11 +2,19 @@ import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { deadlineAfter } from "@t3tools/client-runtime/clock";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import {
+  parseScopedThreadKey,
+  scopedThreadKey,
+  scopeThreadRef,
+  scopeProjectRef,
+} from "@t3tools/client-runtime/environment";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { isDesktopStartup } from "../components/sidebar/mainAppLocation";
+import { startupThreadKey } from "../components/recentThreads/recentThreadVisits.logic";
+import { readThreadVisits } from "../components/recentThreads/recentThreadVisitsStore";
 import { isElectron } from "../env";
 import { NoProjectsHero } from "../components/NoProjectsHero";
 import { Button } from "../components/ui/button";
@@ -68,7 +76,9 @@ function IndexDraftLanding() {
     !primaryHasSnapshot &&
     (starting || phase === "connected") &&
     expectsPrimaryEnvironment();
-  const timedOut = useDeadlinePassed(waitingForPrimary ? deadline : null);
+  const timedOut = useDeadlinePassed(
+    waitingForPrimary || (isDesktopStartup() && !bootstrapped) ? deadline : null,
+  );
 
   const homeProject = pickHomeProject({
     projects,
@@ -85,6 +95,29 @@ function IndexDraftLanding() {
     if (mostRecentProject === null || startedAttemptRef.current === attempt || !isStillOnIndex()) {
       return;
     }
+    if (isDesktopStartup() && attempt === 0) {
+      const visits = readThreadVisits();
+      const candidates = threads
+        .filter(
+          (t) => t.archivedAt === null && t.deletedAt === null && t.handoff?.state !== "departed",
+        )
+        .map((t) => ({
+          key: scopedThreadKey(scopeThreadRef(t.environmentId, t.id)),
+          openedAt: t.opens?.openedAt ?? Date.parse(t.lastVisitedAt ?? ""),
+        }));
+      const key = startupThreadKey(visits, candidates);
+      if (!bootstrapped && !timedOut && (!key || key !== visits[0])) return;
+      const params = key && parseScopedThreadKey(key);
+      if (params) {
+        startedAttemptRef.current = attempt;
+        void router
+          .navigate({ to: "/$environmentId/$threadId", params, replace: true })
+          .catch(() => {
+            setStartState((state) => ({ ...state, retryRequest: state.retryRequest + 1 }));
+          });
+        return;
+      }
+    }
     const projectRef = scopeProjectRef(mostRecentProject.environmentId, mostRecentProject.id);
     if (readProject(projectRef) === null) {
       return;
@@ -99,7 +132,7 @@ function IndexDraftLanding() {
       .catch(() => {
         setStartState((state) => ({ ...state, failed: true }));
       });
-  }, [attempt, handleNewThread, mostRecentProject]);
+  }, [attempt, bootstrapped, handleNewThread, mostRecentProject, router, threads, timedOut]);
 
   if (mostRecentProject !== null) {
     return startState.failed ? (

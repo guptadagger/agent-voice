@@ -484,11 +484,26 @@ export function useComposerSend(input: ComposerSendInput) {
       image: ComposerImageAttachment | null;
     },
     detachedOverride?: {
+      readonly onVoiceAccepted?: () => void;
       readonly prompt: string;
       readonly sendContext: ReturnType<NonNullable<ComposerHandleRef["current"]>["getSendContext"]>;
     },
   ) => {
     e?.preventDefault();
+    if (
+      detachedOverride?.onVoiceAccepted &&
+      (!isLocalDraftThread ||
+        currentRouteThreadKeyRef.current !== routeThreadKey ||
+        promptRef.current ||
+        composerDraftHasUserContent(
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+        ) ||
+        composerRef.current?.hasPendingAttachments() ||
+        activePendingUserInput ||
+        pendingApprovalsRef.current.length ||
+        queuedRunEdit.isEditing)
+    )
+      return;
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
@@ -1789,6 +1804,7 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        detachedOverride?.onVoiceAccepted?.();
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,
@@ -2109,5 +2125,26 @@ export function useComposerSend(input: ComposerSendInput) {
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
-  return { onSend: onSendWithRouting, captureDetachedSend };
+  // A draft has a reserved thread ID but no server thread yet. Use the same
+  // workspace routing and bootstrap as a typed first message.
+  const sendVoiceDraft = useStableCallback(async (prompt: string) => {
+    const sendContext = composerRef.current?.getSendContext();
+    if (
+      !sendContext ||
+      sendContext.multipleModelSelections !== null ||
+      sendContext.prompt ||
+      !isLocalDraftThread
+    )
+      return false;
+    let accepted = false;
+    await onSendWithRouting(undefined, "auto", "foreground", undefined, {
+      prompt,
+      sendContext: { ...sendContext, prompt },
+      onVoiceAccepted: () => {
+        accepted = true;
+      },
+    });
+    return accepted;
+  });
+  return { onSend: onSendWithRouting, captureDetachedSend, sendVoiceDraft };
 }

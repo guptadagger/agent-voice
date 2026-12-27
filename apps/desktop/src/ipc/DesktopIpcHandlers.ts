@@ -4,6 +4,13 @@ import * as Effect from "effect/Effect";
 
 import { receiveProviderAuthCallback, cancelProviderAuthCallback } from "./methods/providerAuth.ts";
 import {
+  listVoiceModels,
+  checkVoiceRoute,
+  liveVoice,
+  geminiDuplexSession,
+  realtimeTurn,
+  appleSpeechTurn,
+  speechIntent,
   appleSpeechAvailable,
   appleSpeechPrepare,
   appleSpeechTranscribe,
@@ -184,6 +191,13 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(cancelProviderAuthCallback);
   yield* ipc.handle(openSystemSettings);
   yield* ipc.handle(checkSystemPermission);
+  yield* ipc.handle(listVoiceModels);
+  yield* ipc.handle(checkVoiceRoute);
+  yield* ipc.handle(liveVoice);
+  yield* ipc.handle(geminiDuplexSession);
+  yield* ipc.handle(realtimeTurn);
+  yield* ipc.handle(appleSpeechTurn);
+  yield* ipc.handle(speechIntent);
   yield* ipc.handle(appleSpeechAvailable);
   yield* ipc.handle(appleSpeechPrepare);
   yield* ipc.handle(appleSpeechTranscribe);

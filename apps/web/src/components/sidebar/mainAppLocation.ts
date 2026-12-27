@@ -1,5 +1,6 @@
 import { useNavigate, useRouter, type AnyRouter } from "@tanstack/react-router";
 
+import { isElectron } from "../../env";
 import { GUEST_PAGE_PATH } from "../../guestPage";
 import { withoutAssistantCitationHash } from "../../lib/assistantCitationNavigation";
 import { resolveThreadRouteTarget, type ThreadRouteTarget } from "../../threadRoutes";
@@ -37,6 +38,11 @@ export function isShellLessPage(pathname: string) {
 }
 
 const isImporterPage = (pathname: string) => /^\/welcome\/?$/.test(pathname);
+
+let desktopStartup = false;
+export function isDesktopStartup() {
+  return desktopStartup;
+}
 
 let mainAppHref: string | null = null;
 interface AppModalReturnLocation {
@@ -77,6 +83,7 @@ function dismissAppModalEntries(keys: readonly string[]) {
 
 /** Remembers where Settings, Usage, and the utility pages lead back to. */
 export function startMainAppLocationTracking(router: AnyRouter): () => void {
+  desktopStartup = isElectron && router.state.location.href === "/";
   initialHistoryIndex = router.state.location.state.__TSR_index;
   appModalReturnLocations = [];
   const record = () => {
@@ -129,6 +136,7 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
   record();
   // Forward onto a dismissed modal returns to the page it closed to instead of reopening it.
   const unsubscribeLoad = router.subscribe("onBeforeLoad", ({ fromLocation, toLocation }) => {
+    if (toLocation.href !== "/") desktopStartup = false;
     const key = toLocation.state.__TSR_key;
     if (fromLocation && key && readDismissedAppModalEntryKeys().includes(key)) {
       router.history.go(fromLocation.state.__TSR_index - toLocation.state.__TSR_index);

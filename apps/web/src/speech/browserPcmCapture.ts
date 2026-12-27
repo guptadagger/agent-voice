@@ -22,11 +22,13 @@ const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
 const MUTE_GRACE_MS = 1_000;
 
 type PreparedBrowserTranscription = PreparedVoiceTranscription & {
+  readonly preview?: (chunks: readonly Float32Array[]) => void;
   readonly streaming?: VoiceStreamingSession & { readonly feed: (pcm: Float32Array) => void };
 };
 
 export function createBrowserPcmCapture(
   input: {
+    readonly realtime?: boolean;
     readonly getMicrophoneId: () => string | Promise<string>;
     readonly onLevel: (level: number) => void;
     readonly onError: (failure: VoiceInputFailure) => void;
@@ -41,10 +43,13 @@ export function createBrowserPcmCapture(
   let stream: MediaStream | undefined;
   let recordingUri: string | null = null;
   let chunks: Float32Array<ArrayBuffer>[] = [];
+  // Streaming drains chunks. Retain the last eight seconds for local turn detection.
+  const recent: Float32Array<ArrayBuffer>[] = [];
   let audioContext: AudioContext | undefined;
   let worklet: AudioWorkletNode | undefined;
   let signal: AbortSignal | undefined;
   let stopAcceptingAudio: (() => void) | undefined;
+  let preview: PreparedBrowserTranscription["preview"];
   let feed: ((pcm: Float32Array) => void) | undefined;
   let recordingStarted: (() => void) | undefined;
   let muteTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -69,8 +74,10 @@ export function createBrowserPcmCapture(
     stopped?.resolve();
     stopped = undefined;
     chunks = [];
+    recent.length = 0;
     stopAcceptingAudio?.();
     stopAcceptingAudio = undefined;
+    preview = undefined;
     feed = undefined;
     recordingStarted?.();
     recordingStarted = undefined;
@@ -88,6 +95,7 @@ export function createBrowserPcmCapture(
       if (recordingUri) URL.revokeObjectURL(recordingUri);
       recordingUri = null;
       chunks = [];
+      recent.length = 0;
       const microphoneId = await input.getMicrophoneId();
       captureSignal.throwIfAborted();
       const captured = await new Promise<MediaStream>((resolve, reject) => {
@@ -155,7 +163,10 @@ export function createBrowserPcmCapture(
         audioContext = context;
         await context.audioWorklet.addModule(workletUrl);
         captureSignal.throwIfAborted();
-        const node = new AudioWorkletNode(context, "t3-pcm-capture", { channelCount: 1 });
+        const node = new AudioWorkletNode(context, "t3-pcm-capture", {
+          channelCount: 1,
+          ...(input.realtime ? { processorOptions: { realtime: true } } : {}),
+        });
         worklet = node;
         node.port.onmessage = ({
           data,
@@ -174,8 +185,13 @@ export function createBrowserPcmCapture(
             input.onLevel(data);
             return;
           }
+          recent.push(data);
+          if (recent.length > 16) recent.shift();
           if (feed) feed(data);
-          else chunks.push(data);
+          else {
+            chunks.push(data);
+            preview?.(chunks);
+          }
         };
         node.onprocessorerror = () => {
           const error = translatableError(msg("Microphone processing failed."));
@@ -237,6 +253,15 @@ export function createBrowserPcmCapture(
 
   return {
     recorder,
+    recentAudio() {
+      const samples = new Float32Array(recent.reduce((n, chunk) => n + chunk.length, 0));
+      let offset = 0;
+      for (const chunk of recent) {
+        samples.set(chunk, offset);
+        offset += chunk.length;
+      }
+      return new Uint8Array(samples.buffer);
+    },
     cancelRecording: cleanupCapture,
     deleteRecording: (uri: string) => {
       URL.revokeObjectURL(uri);
@@ -264,6 +289,8 @@ export function createBrowserPcmCapture(
               feed = prepared.streaming.feed;
               for (const chunk of chunks) feed(chunk);
               chunks = [];
+            } else if (canStream()) {
+              preview = prepared.preview;
             }
             return prepared;
           })

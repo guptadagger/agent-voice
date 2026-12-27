@@ -292,6 +292,15 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   checkSystemPermission: (pane: string) =>
     ipcRenderer.invoke(IpcChannels.CHECK_SYSTEM_PERMISSION_CHANNEL, pane),
   appleSpeech: {
+    supportsOpenAiLive: true,
+    geminiDuplexSession: (input) =>
+      ipcRenderer.invoke(IpcChannels.GEMINI_DUPLEX_SESSION_CHANNEL, input),
+    listVoiceModels: (refresh) => ipcRenderer.invoke(IpcChannels.VOICE_MODELS_CHANNEL, refresh),
+    checkVoiceRoute: (model) => ipcRenderer.invoke(IpcChannels.CHECK_VOICE_ROUTE_CHANNEL, model),
+    liveVoice: (input) => ipcRenderer.invoke(IpcChannels.LIVE_VOICE_CHANNEL, input),
+    realtimeTurn: (input) => ipcRenderer.invoke(IpcChannels.REALTIME_TURN_CHANNEL, input),
+    scoreTurn: (pcm: Uint8Array) => ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_TURN_CHANNEL, pcm),
+    classifySpeech: (input: string) => ipcRenderer.invoke(IpcChannels.SPEECH_INTENT_CHANNEL, input),
     supportedLocales: () =>
       ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_AVAILABLE_CHANNEL, undefined),
     prepare: (locale: string) =>

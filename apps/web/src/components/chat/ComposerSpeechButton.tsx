@@ -2,8 +2,9 @@ import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
 import { speechModelDownloadPercent } from "@t3tools/shared/speech";
 import { mSource, msg, useGT, useMessages } from "gt-react";
 import { MicIcon, XIcon } from "lucide-react";
-import { useEffect, useEffectEvent, type PointerEvent } from "react";
+import { useEffect, useEffectEvent, useState, useRef, type PointerEvent } from "react";
 
+import { endsWithSendCue, endsWithSendNow, stripSendCue } from "~/speech/voiceTurn";
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
 import { VoiceLevelLine } from "./VoiceLevelLine";
 import { VOICE_LEVEL_PILL_METER, VOICE_LEVEL_PILL_SURFACE, VoiceInputPill } from "./VoiceInputPill";
@@ -14,8 +15,10 @@ import {
   IDLE_VOICE_STATE,
   SILENT_LEVEL_HISTORY,
   useRetainedVoiceInputSession,
+  useVoiceInputSessionActivity,
   useVoiceInputSessionSnapshot,
 } from "~/speech/voiceInputSession";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -258,7 +261,292 @@ function ComposerSpeechDownload(props: {
   );
 }
 
-/** Subscribe here so microphone levels never re-render the editor. */
+// pcmWorklet emits one level every 50 ms. Count captured audio, so a suspended
+// microphone or a stalled renderer cannot run down the clock on its own.
+const LEVELS_PER_SECOND = 20;
+const PAUSE_SECONDS = 10;
+
+export function ComposerAutoVoice(props: {
+  ownerKey: string;
+  disabled: boolean;
+  readyToListen: boolean;
+  start: () => Promise<void>;
+  send: (text: string) => boolean;
+}) {
+  const gt = useGT();
+  const { session } = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
+  const snapshot = useVoiceInputSessionSnapshot(session);
+  const canAttach =
+    snapshot.state.phase === "recording" &&
+    snapshot.target?.ownerKey === props.ownerKey &&
+    !snapshot.draftHadText;
+  const [remaining, setRemaining] = useState<number | null>(null);
+  const [resume, setResume] = useState<(() => Promise<void>) | null>(null);
+  const [heardWords, setHeardWords] = useState(false);
+  const [turnStatus, setTurnStatus] = useState<string | null>(null);
+  const active = remaining !== null;
+  const running = useRef<AbortController | null>(null);
+  const send = useStableCallback(props.send);
+  const ready = useStableCallback(() => !props.disabled && props.readyToListen);
+  const start = useStableCallback(props.start);
+
+  function toggle() {
+    if (running.current) {
+      running.current.abort();
+      return;
+    }
+    if (!session || !ready() || (session.state.phase !== "idle" && !canAttach)) return;
+    const controller = new AbortController();
+    running.current = controller;
+    const { signal } = controller;
+    const owner = props.ownerKey;
+    let generation = 0;
+    let pauseSeconds = PAUSE_SECONDS;
+    let confirmed = false;
+    let cue = false;
+    let quiet = 0;
+    let voiced = 0;
+    let peak = 0;
+    let lastLevel = 0;
+    let lastText = "";
+    let restarting = false;
+    let timer: number | undefined;
+    const listen = async () => {
+      if (signal.aborted) return;
+      if (!ready() || session.state.phase !== "idle") return controller.abort();
+      generation++;
+      pauseSeconds = PAUSE_SECONDS;
+      confirmed = cue = false;
+      quiet = voiced = lastLevel = peak = 0;
+      lastText = "";
+      setHeardWords(false);
+      setTurnStatus(null);
+      window.clearTimeout(timer);
+      setResume(null);
+      restarting = false;
+      setRemaining(0);
+      await start();
+      if (
+        !signal.aborted &&
+        (session.ownerKey !== owner || session.getSnapshot().state.phase !== "recording")
+      )
+        controller.abort();
+    };
+    const finish = (explicit: boolean) => {
+      setRemaining(0);
+      if (
+        !ready() ||
+        !session.queueSubmission(
+          owner,
+          (text) => {
+            restarting = true;
+            // If the final transcript revised away a suspected cue, keep it for review.
+            if (
+              signal.aborted ||
+              (explicit && !confirmed) ||
+              (text.trim() && !send(text)) ||
+              signal.aborted
+            )
+              return controller.abort();
+            timer = window.setTimeout(() => controller.abort(), 10_000);
+            setResume(() => listen);
+          },
+          (text) => {
+            confirmed = endsWithSendCue(text);
+            return confirmed ? stripSendCue(text) : text;
+          },
+        )
+      )
+        controller.abort();
+    };
+    const unsubscribeText = session.subscribeTranscript((text) => {
+      if (signal.aborted || session.ownerKey !== owner || session.state.phase !== "recording")
+        return;
+      if (text === lastText) return;
+      lastText = text;
+      cue = endsWithSendCue(text);
+      if (!text) return;
+      setHeardWords(true);
+      if (endsWithSendNow(text) || (cue && quiet >= 8)) return finish(true);
+      // A quiet speaker can produce words below the meter threshold. Treat a
+      // revision as speech and invalidate any score for the previous pause.
+      voiced = Math.max(4, voiced + 1);
+      quiet = 0;
+      pauseSeconds = PAUSE_SECONDS;
+      setRemaining(0);
+      setTurnStatus(null);
+    });
+    const unsubscribe = session.subscribeActivity(() => {
+      if (signal.aborted || session.ownerKey !== owner || session.state.phase !== "recording")
+        return;
+      const { levels, level } = session.getActivity();
+      if (levels !== lastLevel) {
+        lastLevel = levels;
+        // A loud utterance can leave the microphone floor just above 0.04.
+        // Limit the adjustment so softer follow-up speech still resets the timer.
+        peak = Math.max(peak, level);
+        if (level >= Math.min(0.06, Math.max(0.04, peak * 0.1))) {
+          voiced++;
+          if (quiet) {
+            setTurnStatus(null);
+            setRemaining(0);
+            cue = false;
+          }
+          quiet = 0;
+          pauseSeconds = PAUSE_SECONDS;
+          return;
+        }
+        if (voiced < 4) return;
+        quiet++;
+        if (quiet === LEVELS_PER_SECOND) {
+          const atVoice = voiced;
+          const capture = generation;
+          void session
+            .scoreTurn()
+            .catch(() => null)
+            .then((score) => {
+              if (
+                signal.aborted ||
+                generation !== capture ||
+                voiced !== atVoice ||
+                session.state.phase !== "recording"
+              )
+                return;
+              if (score === null) {
+                setTurnStatus(gt`Smart Turn unavailable. Using the 10-second timer.`);
+                return;
+              }
+              setTurnStatus(
+                score < 0.8
+                  ? gt`Smart Turn detected an unfinished thought. Waiting 18 seconds.`
+                  : gt`Smart Turn detected a complete thought. Waiting 10 seconds.`,
+              );
+              // A confident ending still gets the full correction window.
+              if (score < 0.8) {
+                pauseSeconds = 18;
+                setRemaining(Math.ceil(pauseSeconds - quiet / LEVELS_PER_SECOND));
+              }
+            });
+        }
+      } else return;
+      if (voiced < 4) return;
+      if (cue && quiet >= 8) return finish(true);
+      if (quiet >= pauseSeconds * LEVELS_PER_SECOND) return finish(false);
+      if (quiet && quiet % LEVELS_PER_SECOND === 0)
+        setRemaining(pauseSeconds - quiet / LEVELS_PER_SECOND);
+    });
+    const unsubscribeState = session.subscribe(() => {
+      // A manual Stop, Escape or error ends the loop. Submission callbacks run
+      // synchronously just after the idle notification.
+      if (session.state.phase === "idle" || session.state.phase === "error") {
+        queueMicrotask(() => {
+          if (!restarting && (session.state.phase === "idle" || session.state.phase === "error"))
+            controller.abort();
+        });
+      }
+    });
+    signal.addEventListener(
+      "abort",
+      () => {
+        running.current = null;
+        unsubscribe();
+        unsubscribeState();
+        unsubscribeText();
+        window.clearTimeout(timer);
+        setResume(null);
+        setRemaining(null);
+        if (session.ownerKey !== owner) return;
+        if (session.state.phase === "recording") void session.stop();
+        else if (session.state.phase === "preparing") session.cancel();
+      },
+      { once: true },
+    );
+    if (canAttach) {
+      // Preserve the existing recording. Only new preview events may issue a command.
+      const activity = session.getActivity();
+      lastLevel = activity.levels;
+      lastText = activity.preview
+        ? (activity.preview.committed + activity.preview.tentative).trim()
+        : "";
+      setHeardWords(!!lastText);
+      if (lastText) voiced = 4;
+      setTurnStatus(null);
+      setRemaining(0);
+    } else {
+      void listen();
+    }
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resume capture once the dispatched draft clears
+  useEffect(() => {
+    if (!resume || props.disabled || !props.readyToListen) return;
+    const timer = window.setTimeout(() => void resume(), 0);
+    return () => window.clearTimeout(timer);
+  }, [resume, props.disabled, props.readyToListen]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- disarm the microphone when the owning composer leaves
+  useEffect(() => {
+    if (!session) return;
+    return () => running.current?.abort();
+  }, [session]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- losing permission or changing thread must disarm auto-send
+  useEffect(() => {
+    if (props.disabled) running.current?.abort();
+  }, [props.disabled]);
+  if (!session) return null;
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant={active ? "default" : "ghost"}
+      aria-pressed={active}
+      title={
+        active
+          ? [turnStatus, gt`Stop automatic sending and keep the current draft`]
+              .filter(Boolean)
+              .join(" ")
+          : gt`Say “send” as a separate sentence, or end with “send now”, “over”, “Roger” or “ten-four” to send, or pause for 10–18 seconds`
+      }
+      disabled={
+        !active &&
+        (props.disabled || !props.readyToListen || (snapshot.state.phase !== "idle" && !canAttach))
+      }
+      onPointerDown={keepFocus}
+      onClick={toggle}
+    >
+      {resume
+        ? gt`Resuming…`
+        : remaining
+          ? gt`Send in ${{ seconds: remaining }}s`
+          : active
+            ? snapshot.state.phase === "transcribing"
+              ? gt`Finalizing…`
+              : heardWords
+                ? gt`Auto on · Hearing words`
+                : gt`Auto on`
+            : gt`Auto`}
+    </Button>
+  );
+}
+
+export function ComposerDictationPreview({ ownerKey }: { ownerKey: string }) {
+  const { session } = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
+  const preview = useVoiceInputSessionActivity(session, ownerKey, (activity) => activity.preview);
+  const text = preview ? (preview.committed + preview.tentative).trim() : "";
+  if (!text) return null;
+  return (
+    <div
+      data-chat-composer-voice-preview="true"
+      className="max-h-28 overflow-y-auto px-1 pb-2 text-sm text-muted-foreground wrap-anywhere"
+    >
+      {text.length > 200 ? "…" + text.slice(-200) : text}
+    </div>
+  );
+}
+
+/**
+ * While a draft records, a full row of level bars stands in for its text. It subscribes to the
+ * level itself, so the editor around it does not re-render many times a second.
+ */
 export function ComposerDictationLevel(props: {
   ownerKey: string;
   live: boolean;

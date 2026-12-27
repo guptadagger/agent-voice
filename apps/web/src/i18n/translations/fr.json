@@ -1,6 +1,9 @@
 {
   "aba00bc39c08e837": ["Déjà ajouté sur ", ["environments"]],
   "6b938dd7b55e7e27": ["Non disponible sur ", ["environments"]],
+  "aa52f99ee4167557": "Le son est envoyé directement à OpenAI (gpt-live-1.2). Configurez OPENAI_API_KEY pour l’application de bureau. Les demandes déléguées sont envoyées dans ce fil.",
+  "830bcb361efb40ca": "GPT-Live n’a pas pu se connecter à OpenAI. Vérifiez votre clé API, la facturation et l’accès au modèle.",
+  "b7bbae25bb81d7c2": "Configurez OPENAI_API_KEY pour l’application de bureau afin d’utiliser GPT-Live directement.",
   "a412efdadf33bfca": "Ce modèle accepte les fichiers audio. Vous pouvez activer l’audio brut dans les paramètres vocaux.",
   "86e2b95d33827ca8": "Paramètres vocaux",
   "fb3692e31c480e22": "Enregistrer un son",
@@ -13212,5 +13215,6 @@
   "bb1270b2126e33f3": ["Sur ", ["count"], " environnements"],
   "7411bdeb7cecff5d": ["Déconnecter tous les autres clients sur ", ["environment"], " ?"],
   "a3ba97233cdeb61c": ["Déconnecter tous les autres clients sur ", ["count"], " environnements ?"],
-  "5effc6199cade99e": ["Les liens d’autres machines cessent de fonctionner : ", ["machines"], "."]
+  "5effc6199cade99e": ["Les liens d’autres machines cessent de fonctionner : ", ["machines"], "."],
+  "1947da3f41ef8d54": "Pendant l’écoute, le son du microphone est envoyé à OpenAI."
 }

@@ -26,9 +26,10 @@ import type {
 import * as Schema from "effect/Schema";
 
 import { readAppleSpeechLocales, resolveAppleSpeechLocale } from "./appleSpeech";
+import { endsWithSendCue } from "./voiceTurn";
 import { createBrowserPcmCapture } from "./browserPcmCapture";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
-import { msg } from "gt-react";
+import { msg, mSource as m } from "gt-react";
 import { messageFromError, translatableMessage } from "@t3tools/client-runtime/errors";
 
 const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
@@ -179,58 +180,117 @@ async function waitForAppleSpeech<T>(request: Promise<T>, signal: AbortSignal): 
 
 /** Records like the environment path, then transcribes in the desktop main process; audio stays on this Mac. */
 export function createAppleSpeechVoiceInputPlatform(input: {
+  readonly onText: (text: SpeechStreamText) => void;
+  readonly getStreamingEnabled: () => boolean;
   readonly hasAudioConsent: () => boolean;
   readonly getTranscriptionOptions: () => SpeechTranscriptionOptions;
   readonly getMicrophoneId: () => string | Promise<string>;
   readonly onLevel: (level: number) => void;
   readonly onError: (failure: VoiceInputFailure) => void;
 }) {
-  return createBrowserPcmCapture(input, async ({ signal }) => {
-    const appleSpeech = window.desktopBridge?.appleSpeech;
-    const { speechLanguage } = input.getTranscriptionOptions();
-    // The packaged app pins `navigator.language` to en-US, so "auto" asks the OS.
-    const system = window.desktopBridge?.getPreferredSystemLanguages?.() ?? [];
-    if (!appleSpeech) throw new Error("Apple Speech is not available.");
-    signal.throwIfAborted();
-    const prepared = await waitForAppleSpeech(
-      appleSpeech.prepare(
-        resolveAppleSpeechLocale(readAppleSpeechLocales(), speechLanguage, system) ??
-          navigator.language,
-      ),
-      signal,
-    );
-    throwIfVoiceTranscriptionAborted(signal);
-    if (!prepared.ok) {
-      if (prepared.code === "failed") throw new Error("Apple Speech could not prepare.");
-      throw new VoiceTranscriptionError({
-        code: prepared.code,
-        ...translatableMessage(
-          prepared.code === "unsupported-locale"
-            ? msg("Apple Speech does not support this language.")
-            : msg("Apple Speech is not available on this Mac."),
-        ),
-      });
-    }
-    const locale = prepared.value;
-    return {
-      locale,
-      transcribe: async (uri, { signal: transcriptionSignal }) => {
-        const response = await fetch(uri, { signal: transcriptionSignal });
-        const pcm = new Uint8Array(await response.arrayBuffer());
-        throwIfVoiceTranscriptionAborted(transcriptionSignal);
-        if (!input.hasAudioConsent())
-          throw new VoiceTranscriptionError({
-            code: "cancelled",
-            ...translatableMessage(msg("Voice transcription was cancelled.")),
-          });
-        const result = await waitForAppleSpeech(
-          appleSpeech.transcribe({ locale, pcm }),
-          transcriptionSignal,
-        );
-        throwIfVoiceTranscriptionAborted(transcriptionSignal);
-        if (!result.ok) throw new Error("Apple Speech could not transcribe.");
-        return result.value;
+  let speechRevision = 0;
+  let silence = 0;
+  return createBrowserPcmCapture(
+    {
+      ...input,
+      onLevel(level) {
+        if (level >= 0.04) {
+          speechRevision++;
+          silence = 0;
+        } else silence++;
+        input.onLevel(level);
       },
-    };
-  });
+    },
+    async ({ signal }, canStream) => {
+      const appleSpeech = window.desktopBridge?.appleSpeech;
+      const { speechLanguage } = input.getTranscriptionOptions();
+      // The packaged app pins `navigator.language` to en-US, so "auto" asks the OS.
+      const system = window.desktopBridge?.getPreferredSystemLanguages?.() ?? [];
+      if (!appleSpeech) throw new Error("Apple Speech is not available.");
+      signal.throwIfAborted();
+      const prepared = await waitForAppleSpeech(
+        appleSpeech.prepare(
+          resolveAppleSpeechLocale(readAppleSpeechLocales(), speechLanguage, system) ??
+            navigator.language,
+        ),
+        signal,
+      );
+      throwIfVoiceTranscriptionAborted(signal);
+      if (!prepared.ok) {
+        if (prepared.code === "failed") throw new Error("Apple Speech could not prepare.");
+        throw new VoiceTranscriptionError({
+          code: prepared.code,
+          message:
+            prepared.code === "unsupported-locale"
+              ? m(msg("Apple Speech does not support this language."))
+              : m(msg("Apple Speech is not available on this Mac.")),
+        });
+      }
+      const locale = prepared.value;
+      const previewEnabled = input.getStreamingEnabled();
+      let inFlight = false;
+      let lastPreview = 0;
+      let lastPause = speechRevision;
+      return {
+        locale,
+        // Half-second chunks. Keep previews bounded and leave the full recording intact for Stop.
+        preview(chunks) {
+          if (
+            !previewEnabled ||
+            inFlight ||
+            (chunks.length - lastPreview < 4 && !(silence >= 4 && speechRevision !== lastPause)) ||
+            !canStream() ||
+            !input.hasAudioConsent()
+          )
+            return;
+          lastPreview = chunks.length;
+          const revision = speechRevision;
+          if (silence >= 4) lastPause = revision;
+          const recent = chunks.slice(-24);
+          const samples = new Float32Array(recent.reduce((n, chunk) => n + chunk.length, 0));
+          let offset = 0;
+          for (const chunk of recent) {
+            samples.set(chunk, offset);
+            offset += chunk.length;
+          }
+          inFlight = true;
+          void appleSpeech
+            .transcribe({ locale, pcm: new Uint8Array(samples.buffer) })
+            .then((result) => {
+              if (
+                result.ok &&
+                result.value.trim() &&
+                canStream() &&
+                input.hasAudioConsent() &&
+                (revision === speechRevision || !endsWithSendCue(result.value))
+              )
+                input.onText({ committed: "", tentative: result.value });
+            })
+            .catch(() => {
+              // A failed preview must not interrupt recording or final transcription.
+            })
+            .finally(() => {
+              inFlight = false;
+            });
+        },
+        transcribe: async (uri, { signal: transcriptionSignal }) => {
+          const response = await fetch(uri, { signal: transcriptionSignal });
+          const pcm = new Uint8Array(await response.arrayBuffer());
+          throwIfVoiceTranscriptionAborted(transcriptionSignal);
+          if (!input.hasAudioConsent())
+            throw new VoiceTranscriptionError({
+              code: "cancelled",
+              message: m(msg("Voice transcription was cancelled.")),
+            });
+          const result = await waitForAppleSpeech(
+            appleSpeech.transcribe({ locale, pcm }),
+            transcriptionSignal,
+          );
+          throwIfVoiceTranscriptionAborted(transcriptionSignal);
+          if (!result.ok) throw new Error("Apple Speech could not transcribe.");
+          return result.value;
+        },
+      };
+    },
+  );
 }

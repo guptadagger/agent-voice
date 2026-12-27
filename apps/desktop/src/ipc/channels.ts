@@ -147,6 +147,13 @@ export const PORT_FORWARD_SHARES_LOOPBACK_CHANNEL = "desktop:port-forward-shares
 export const MAC_PERMISSION_HELPER_CHANNEL = "desktop:mac-permission-helper";
 
 export const CHECK_SYSTEM_PERMISSION_CHANNEL = "desktop:check-system-permission";
+export const VOICE_MODELS_CHANNEL = "desktop:voice-models";
+export const CHECK_VOICE_ROUTE_CHANNEL = "desktop:check-voice-route";
+export const LIVE_VOICE_CHANNEL = "desktop:live-voice";
+export const GEMINI_DUPLEX_SESSION_CHANNEL = "desktop:gemini-duplex-session";
+export const REALTIME_TURN_CHANNEL = "desktop:realtime-turn";
+export const APPLE_SPEECH_TURN_CHANNEL = "desktop:apple-speech-turn";
+export const SPEECH_INTENT_CHANNEL = "desktop:speech-intent";
 export const APPLE_SPEECH_AVAILABLE_CHANNEL = "desktop:apple-speech-available";
 export const APPLE_SPEECH_PREPARE_CHANNEL = "desktop:apple-speech-prepare";
 export const APPLE_SPEECH_TRANSCRIBE_CHANNEL = "desktop:apple-speech-transcribe";

@@ -1288,6 +1288,37 @@ export interface DesktopBridge {
   preview: DesktopPreviewBridge;
   /** On-device dictation through macOS 26 SpeechAnalyzer; absent in older desktop builds. */
   appleSpeech?: {
+    supportsOpenAiLive?: boolean;
+    geminiDuplexSession?: (input: {
+      systemInstruction: string;
+      tools: Array<{
+        type: "function";
+        name: string;
+        description: string;
+        parameters: Record<string, unknown>;
+      }>;
+    }) => Promise<{ interactionId: string; authToken: string } | { error: string }>;
+    listVoiceModels?: (
+      refresh: boolean,
+    ) => Promise<readonly { id: string; name: string; protocol: string }[] | null>;
+    checkVoiceRoute?: (model: string) => Promise<string>;
+    liveVoice?: (input: {
+      provider?: "openai" | "openrouter";
+      model?: string;
+      id: string;
+      action: "open" | "audio" | "close";
+      pcm: Uint8Array;
+    }) => Promise<
+      readonly { kind: "text" | "delegate"; value: string; ms: number }[] | "missing-key" | null
+    >;
+    realtimeTurn?: (input: {
+      model?: string;
+      id: string;
+      action: "open" | "audio" | "close";
+      pcm: Uint8Array;
+    }) => Promise<readonly { kind: "start" | "end"; ms: number }[] | null>;
+    scoreTurn?: (pcm: Uint8Array) => Promise<number | null>;
+    classifySpeech?: (input: string) => Promise<string | null>;
     supportedLocales: () => Promise<readonly string[]>;
     prepare: (locale: string) => Promise<DesktopAppleSpeechResult>;
     transcribe: (input: { locale: string; pcm: Uint8Array }) => Promise<DesktopAppleSpeechResult>;

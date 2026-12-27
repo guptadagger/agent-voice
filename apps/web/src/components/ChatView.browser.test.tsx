@@ -72,6 +72,8 @@ import {
   addPreparingComposerImages,
   removePreparingComposerImages,
 } from "~/components/chat/preparingComposerImages";
+import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
+import { chooseAudioDestination } from "~/speech/voiceConsent";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
@@ -165,6 +167,161 @@ vi.mock(import("~/lib/imageCompression"), async (original) => {
     },
   };
 });
+
+it.each(["empty", "typed", "live", "openai", "openai-review"])(
+  "listens on a %s draft and launches only when empty",
+  async (kind) => {
+    using _environment = installFakeEnvironment([]);
+    const draftId = DraftId.make(`draft-voice-${kind}`);
+    const threadId = ThreadId.make(`thread-voice-${kind}`);
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
+    using launch = holdRpc(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      Effect.fail(new LaunchRefused()),
+    );
+    const reviewOnStop = kind === "openai-review";
+    const direct = kind === "openai" || reviewOnStop;
+    const live = direct || kind === "live";
+    const prepare = vi.fn(async () => ({ ok: true, value: "en-US" }));
+    const liveOpens: Array<string | undefined> = [];
+    let firstAudio = true;
+    using _bridge = stubGlobal("desktopBridge", {
+      getLocalEnvironmentEnabled: () => true,
+      getLocalEnvironmentBootstraps: () => [],
+      getLocalEnvironmentBearerToken: async () => null,
+      getWindowZoomFactor: () => 1,
+      onMenuAction: () => () => {},
+      onQuitShortcut: () => () => {},
+      appleSpeech: {
+        supportsOpenAiLive: direct,
+        liveVoice: async ({ action, provider }: { action: string; provider?: string }) => {
+          if (action === "open") liveOpens.push(provider);
+          if (action !== "audio" || !firstAudio) return [];
+          firstAudio = false;
+          if (reviewOnStop) return [{ kind: "text", ms: 50, value: "Explain the project." }];
+          return [
+            { kind: "text", ms: 50, value: "Explain the project." },
+            { kind: "delegate", ms: 60, value: "handoff" },
+            { kind: "text", ms: 90, value: "This is another thought." },
+          ];
+        },
+        supportedLocales: async () => (direct ? [] : ["en-US"]),
+        prepare,
+        transcribe: async () => ({ ok: true, value: "Explain the project." }),
+        classifySpeech: async () => "task",
+      },
+    });
+    await using _app = await openApp(`/draft/${draftId}`);
+    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+    const audio = new AudioContext();
+    const destination = audio.createMediaStreamDestination();
+    const tone = audio.createOscillator();
+    tone.connect(destination);
+    const mic = vi
+      .spyOn(navigator.mediaDevices, "getUserMedia")
+      .mockResolvedValue(destination.stream);
+    try {
+      await act(() => {
+        chooseAudioDestination(direct ? null : { kind: "device" });
+        if (direct) {
+          writeLocalStorageValue("t3.listener.mode", "live", "local", Schema.String);
+          writeLocalStorageValue("t3.listener.liveProvider", "openai", "openrouter", Schema.String);
+        }
+        window.dispatchEvent(new Event("focus"));
+      });
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      await expect.element(button("Auto")).not.toBeInTheDocument();
+      const editor = page.getByTestId("composer-editor");
+      if (kind === "typed") {
+        await userEvent.click(editor);
+        await insertText("Keep this draft");
+      }
+      await button("Listen").click();
+      if (direct) {
+        await expect
+          .element(page.getByText("Microphone audio is sent to OpenAI while listening."))
+          .toBeVisible();
+        await expect.element(button("Notes only")).not.toBeInTheDocument();
+        expect(liveOpens).toHaveLength(0);
+        expect(mic).not.toHaveBeenCalled();
+      } else {
+        await button("Voice settings").click();
+        await button(live ? "GPT-Live" : "Local").click();
+        await userEvent.keyboard("{Escape}");
+        await button("Listen").click();
+      }
+      await button(live ? "Listen & route" : "Listen & review").click();
+      await expect.element(button("Listening")).toBeVisible();
+      if (direct) {
+        expect(liveOpens).toEqual(["openai"]);
+        expect(prepare).not.toHaveBeenCalled();
+      }
+      expect(launch.calls).toHaveLength(0);
+      await audio.resume();
+      tone.start();
+      tone.stop(audio.currentTime + 0.6);
+      if (!live || reviewOnStop) {
+        await button("Listening").click();
+        await button("Transcript").click();
+        await expect
+          .element(
+            page.getByRole("dialog", { name: "Transcript" }).getByText("Explain the project."),
+          )
+          .toBeVisible();
+        expect(launch.calls).toHaveLength(0);
+        if (reviewOnStop) {
+          await userEvent.keyboard("{Escape}");
+          await button("Stop").click();
+          await expect.element(page.getByRole("dialog", { name: "Transcript" })).toBeVisible();
+          expect(launch.calls).toHaveLength(0);
+        }
+        await button("Send").click();
+        if (kind === "empty") await userEvent.keyboard("{Escape}");
+      }
+      if (kind === "typed") {
+        await expect
+          .element(
+            page.getByText(
+              "The thread could not accept this message. Check the composer and retry.",
+            ),
+          )
+          .toBeVisible();
+        expect(launch.calls).toHaveLength(0);
+        await userEvent.keyboard("{Escape}");
+        expect(editor.element().textContent).toBe("Keep this draft");
+      } else {
+        await vi.waitFor(
+          () =>
+            expect(launch.calls).toEqual([
+              expect.objectContaining({
+                threadId,
+                projectId: PROJECT_ID,
+                initialMessage: expect.objectContaining({ text: "Explain the project." }),
+              }),
+            ]),
+          { timeout: 5000 },
+        );
+      }
+      if (!reviewOnStop) await button("Stop").click();
+    } finally {
+      launch.release();
+      mic.mockRestore();
+      await audio.close();
+      chooseAudioDestination(null);
+      if (direct) {
+        writeLocalStorageValue("t3.listener.mode", "local", "local", Schema.String);
+        writeLocalStorageValue(
+          "t3.listener.liveProvider",
+          "openrouter",
+          "openrouter",
+          Schema.String,
+        );
+      }
+    }
+  },
+);
 
 it("a new draft does not load its reserved thread before the server lists it", async () => {
   using _environment = installFakeEnvironment([]);
