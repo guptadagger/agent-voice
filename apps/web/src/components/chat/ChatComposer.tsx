@@ -5,6 +5,11 @@ import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
 import { attachStoredVoiceRecording } from "./attachStoredVoiceRecording";
 import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
+import { DesktopListener } from "./DesktopListener";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_INTERACTION_MODE } from "../../types";
+import { threadEnvironment } from "../../state/threads";
+import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
@@ -217,6 +222,7 @@ import {
   type VoiceInputPersistentDraft,
 } from "../../speech/useEnvironmentSpeechInput";
 import {
+  ComposerDictationPreview,
   ComposerDictationLevelPill,
   ComposerSpeechControls,
   ComposerSpeechNotice,
@@ -551,6 +557,8 @@ export interface ChatComposerProps {
   activeThreadId: ThreadId | null;
   activeThread: Thread | undefined;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
+  voiceBranchMismatch?: boolean;
+  sendVoiceDraft?: (text: string) => Promise<boolean>;
   readPromptHistory: () => ComposerPromptHistory;
   forceExpandedOnMobile: boolean;
   projectSelectionRequired: boolean;
@@ -2397,7 +2405,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const readComposerSnapshotStable = useStableCallback(readComposerSnapshot);
 
+  const [listening, setListening] = useState(false);
+  const submitVoice = useOrchestrationCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
   const dictationDisabled =
+    listening ||
     !canOperateThread ||
     environmentUnavailable !== null ||
     projectSelectionRequired ||
@@ -2442,6 +2455,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProviderStatus.models.some(
       (model) => model.slug === selectedModel && model.supportsAudioInput === true,
     );
+  const dictationOwnerKey = questionAttachmentTarget ?? composerDraftTargetKey;
   const speechInput = useEnvironmentSpeechInput({
     acceptsAudio,
     attachAudio: async (wav, addition) => {
@@ -2453,7 +2467,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     environmentId,
     projectId: activeProjectId,
     projectName,
-    ownerKey: questionAttachmentTarget ?? composerDraftTargetKey,
+    ownerKey: dictationOwnerKey,
     disabled: dictationDisabled,
     label: activeThread?.title ?? null,
     presented: !hiddenThread,
@@ -2612,7 +2626,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       )}
     >
       <ComposerDictationLevelPill
-        ownerKey={questionAttachmentTarget ?? composerDraftTargetKey}
+        ownerKey={dictationOwnerKey}
         live={speechInput.state.phase === "recording"}
       />
     </div>
@@ -5441,6 +5455,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {composerAttachmentFileList}
               </div>
 
+              {(speechInput.state.phase === "recording" ||
+                speechInput.state.phase === "transcribing") && (
+                <ComposerDictationPreview ownerKey={dictationOwnerKey} />
+              )}
+
               <div
                 className={cn(
                   "relative transition-opacity duration-150",
@@ -5638,6 +5657,68 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   >
                     {composerControls}
                   </div>
+                  {activeThreadId &&
+                    canOperateThread &&
+                    !hiddenThread &&
+                    !backgroundThread &&
+                    window.desktopBridge?.appleSpeech && (
+                      <DesktopListener
+                        key={JSON.stringify([environmentId, activeThreadId])}
+                        owner={JSON.stringify([environmentId, activeThreadId])}
+                        language={settings.speechLanguage}
+                        active={listening}
+                        isDraft={!!props.sendVoiceDraft}
+                        onActive={setListening}
+                        disabled={
+                          !canOperateThread ||
+                          speechInput.busyElsewhere ||
+                          speechInput.state.phase !== "idle" ||
+                          submissionBlocked ||
+                          !!activePendingProgress ||
+                          isEditingQueuedMessage
+                        }
+                        send={async (row) => {
+                          if (
+                            !canOperateThread ||
+                            !activeThread ||
+                            activeThread.id !== activeThreadId ||
+                            row.owner !== JSON.stringify([environmentId, activeThreadId]) ||
+                            isSendBusy ||
+                            submissionBlocked ||
+                            activePendingProgress ||
+                            isEditingQueuedMessage ||
+                            isComposerApprovalState ||
+                            isRevertingCheckpoint ||
+                            composerSendHeld ||
+                            runtimeModeCeilingDenial ||
+                            props.voiceBranchMismatch ||
+                            row.request.trimStart().startsWith("/")
+                          )
+                            return false;
+                          if (props.sendVoiceDraft) return props.sendVoiceDraft(row.request);
+                          if (routeKind === "draft") return false;
+                          const result = await submitVoice({
+                            environmentId,
+                            input: {
+                              threadId: activeThreadId,
+                              message: {
+                                messageId: MessageId.make(row.id),
+                                role: "user",
+                                attachments: [],
+                                text: row.request,
+                              },
+                              modelSelection: selectedModelSelection,
+                              runtimeMode,
+                              interactionMode: DEFAULT_INTERACTION_MODE,
+                              dispatchMode: "queue",
+                              createdAt: new Date().toISOString(),
+                            },
+                          });
+                          return result._tag !== "Failure";
+                        }}
+                      />
+                    )}
+                  {!pendingPrimaryAction && speechControls}
                   <ComposerFooterPrimaryActions
                     // Stop state belongs to one thread; the composer stays mounted across threads.
                     key={`${environmentId}:${activeThreadId ?? "new"}`}
@@ -5671,7 +5752,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
-                    {speechControls}
+                    {pendingPrimaryAction && speechControls}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}

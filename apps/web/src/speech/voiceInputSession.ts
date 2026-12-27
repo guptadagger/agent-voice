@@ -133,10 +133,12 @@ function cleanupContext({ text, selection }: DraftInput): DraftInput {
 export class VoiceInputSession {
   readonly key: SessionKey;
   private readonly controller: VoiceInputController;
+  readonly scoreTurn: () => Promise<number | null>;
   private target: VoiceInputTarget | null = null;
   private pendingSubmission: {
     readonly ownerKey: string;
     readonly submit: (text: string) => void;
+    readonly clean: (text: string) => string;
     text?: string;
   } | null = null;
   private snapshot: VoiceInputSessionSnapshot = {
@@ -150,6 +152,7 @@ export class VoiceInputSession {
   // Kept here, not in a meter, so a meter that remounts (a thread switch) draws the same recording.
   private readonly levelHistory = new Float32Array(VOICE_LEVEL_HISTORY);
   private readonly listeners = new Set<() => void>();
+  private readonly transcriptListeners = new Set<(text: string) => void>();
   private readonly activityListeners = new Set<() => void>();
   private readonly levelListeners = new Set<() => void>();
   private disposed = false;
@@ -206,6 +209,12 @@ export class VoiceInputSession {
         };
       },
       getMicrophoneId: chooseRecordingMicrophone,
+      onText: (preview: SpeechStreamText) => {
+        if (this.disposed) return;
+        this.publishActivity({ ...this.activity, preview });
+        const text = (preview.committed + preview.tentative).trim();
+        for (const listener of this.transcriptListeners) listener(text);
+      },
       onLevel: (level: number) => {
         this.levelHistory.copyWithin(0, 1);
         this.levelHistory[VOICE_LEVEL_HISTORY - 1] = level;
@@ -222,11 +231,14 @@ export class VoiceInputSession {
           prepared: key.prepared,
           cloudProvider: key.cloudProvider,
           cloudModel: key.cloudModel,
-          onText: (preview) => {
-            if (!this.disposed) this.publishActivity({ ...this.activity, preview });
-          },
         })
       : createAppleSpeechVoiceInputPlatform(platformInput);
+    this.scoreTurn = async () => {
+      const score = window.desktopBridge?.appleSpeech?.scoreTurn;
+      if (!score || !hasAudioConsent() || this.state.phase !== "recording") return null;
+      const audio = platform.recentAudio();
+      return audio.byteLength ? score(audio) : null;
+    };
     const postProcess: NonNullable<VoiceInputControllerDependencies["postProcess"]> = (
       transcript,
       options,
@@ -315,10 +327,16 @@ export class VoiceInputSession {
       },
       commitDraft: (text, selection) => {
         const ownerKey = this.target?.ownerKey ?? null;
-        this.target?.commitDraft(text, selection);
-        if (ownerKey !== null && this.pendingSubmission?.ownerKey === ownerKey) {
-          this.pendingSubmission.text = text;
+        const pending = this.pendingSubmission;
+        if (ownerKey !== null && pending?.ownerKey === ownerKey) {
+          const cleaned = pending.clean(text);
+          pending.text = cleaned;
+          if (cleaned !== text) {
+            this.target?.commitDraft(cleaned, { start: cleaned.length, end: cleaned.length });
+            return;
+          }
         }
+        this.target?.commitDraft(text, selection);
       },
       onStateChange: (state) => {
         if (this.disposed) return;
@@ -362,6 +380,11 @@ export class VoiceInputSession {
   };
 
   readonly getSnapshot = (): VoiceInputSessionSnapshot => this.snapshot;
+
+  readonly subscribeTranscript = (listener: (text: string) => void): (() => void) => {
+    this.transcriptListeners.add(listener);
+    return () => this.transcriptListeners.delete(listener);
+  };
 
   readonly subscribeActivity = (listener: () => void): (() => void) => {
     this.activityListeners.add(listener);
@@ -407,8 +430,12 @@ export class VoiceInputSession {
     this.publish({ ...this.snapshot, target });
   }
 
-  /** Only a successful transcript or recording attachment releases the queued send. */
-  queueSubmission(ownerKey: string, submit: (text: string) => void): boolean {
+  /** Queues a submission to run once the active dictation commits its transcript. */
+  queueSubmission(
+    ownerKey: string,
+    submit: (text: string) => void,
+    clean: (text: string) => string = (text) => text,
+  ): boolean {
     if (
       this.disposed ||
       this.target?.ownerKey !== ownerKey ||
@@ -416,7 +443,7 @@ export class VoiceInputSession {
     ) {
       return false;
     }
-    this.pendingSubmission = { ownerKey, submit };
+    this.pendingSubmission = { ownerKey, submit, clean };
     this.publish({ ...this.snapshot, sendPending: true });
     if (this.controller.currentState.phase === "recording") {
       void this.controller.stop();
@@ -450,6 +477,7 @@ export class VoiceInputSession {
     this.pendingSubmission = null;
     this.controller.dispose();
     this.listeners.clear();
+    this.transcriptListeners.clear();
     this.activityListeners.clear();
   }
 

@@ -17,7 +17,11 @@ import type {
   SpeechTranscriptionOptions,
 } from "@t3tools/contracts/speech";
 
-import { act, render, stubGlobal } from "../../test/render";
+import { act, fakeTimers, render, stubGlobal } from "../../test/render";
+import {
+  ComposerAutoVoice,
+  ComposerDictationPreview,
+} from "../components/chat/ComposerSpeechButton";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
 import type { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
@@ -64,6 +68,8 @@ const mocks = vi.hoisted(() => ({
   committed: vi.fn(),
   draft: "",
   appleSpeech: false,
+  level: (_value: number) => {},
+  preview: (_value: string, _committed?: string) => {},
   storedDraft: "" as string | null,
   renders: 0,
   onLevel: undefined as ((level: number) => void) | undefined,
@@ -220,12 +226,19 @@ function mockPlatform(
   mocks.platforms.push(environmentId);
   mocks.onLevel = input.onLevel;
   return {
+    recentAudio: () => new Uint8Array(32000),
     recorder: {
       uri: `blob:${environmentId}`,
       prepareToRecordAsync: async () => {
         mocks.microphoneRequests.push(environmentId);
       },
-      record() {},
+      record() {
+        mocks.level = input.onLevel;
+        mocks.preview = (tentative, committed?: string) =>
+          input.onText({ committed: committed ?? "", tentative });
+        if (environmentId === "apple-speech")
+          input.onText({ committed: "", tentative: "still thinking" });
+      },
       stop: async () => {},
     },
     transcriber: {
@@ -427,6 +440,251 @@ it.each([["revoked", null]])(
     expect(mocks.committed).not.toHaveBeenCalled();
   },
 );
+
+it("Auto waits for speech, resets on a correction, sends once and listens again until switched off", async () => {
+  setup();
+  mocks.appleSpeech = true;
+  chooseAudioDestination({ kind: "device" });
+  const send = vi.fn(() => true);
+  mocks.transcripts = ["first", "second"];
+  const view = (empty: boolean) => (
+    <>
+      <Probe />
+      <ComposerAutoVoice
+        ownerKey="draft"
+        disabled={false}
+        readyToListen={empty}
+        start={() => mocks.voice.start()}
+        send={send}
+      />
+    </>
+  );
+  await using screen = await render(view(true));
+  const feed = (level: number, frames: number) => {
+    for (let i = 0; i < frames; i++) mocks.level(level);
+  };
+  await page.getByRole("button", { name: "Auto", exact: true }).click();
+  expect(mocks.voice.state.phase).toBe("recording");
+  await act(async () => {
+    feed(0, 250);
+    feed(0.3, 20);
+    feed(0, 120);
+  });
+  expect(send).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain("Send in 4s");
+  {
+    using _timers = fakeTimers();
+    await act(async () => {
+      feed(0.3, 10);
+      feed(0, 199);
+    });
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => {
+      feed(0, 1);
+    });
+    expect(send).toHaveBeenCalledExactlyOnceWith("first");
+    await screen.rerender(view(false));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    expect(mocks.microphoneRequests).toHaveLength(1);
+    await screen.rerender(view(true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(mocks.microphoneRequests).toHaveLength(2);
+    expect(mocks.voice.state.phase).toBe("recording");
+    await act(async () => {
+      feed(0.3, 20);
+      feed(0, 200);
+    });
+    expect(send.mock.calls).toEqual([["first"], ["second"]]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(mocks.microphoneRequests).toHaveLength(3);
+    expect(mocks.voice.state.phase).toBe("recording");
+  }
+  await page.getByRole("button", { name: "Auto on" }).click();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(mocks.voice.state.phase).toBe("idle");
+});
+
+it.each(["device", "environment"])(
+  "Auto sends trailing cues and scores pauses on %s",
+  async (destination) => {
+    setup({ destination: destination === "environment" ? "env-a" : null });
+    if (destination === "device") {
+      mocks.appleSpeech = true;
+      chooseAudioDestination({ kind: "device" });
+    }
+    const scoreTurn = vi.fn(async () => 0.25);
+    using _bridge = stubGlobal("desktopBridge", { appleSpeech: { scoreTurn } });
+    const send = vi.fn((_text: string) => true);
+    await using _screen = await render(
+      <>
+        <Probe />
+        <ComposerAutoVoice
+          ownerKey="draft"
+          disabled={false}
+          readyToListen
+          start={() => mocks.voice.start()}
+          send={send}
+        />
+      </>,
+    );
+    if (destination === "environment") {
+      await act(() => mocks.voice.start());
+      await act(async () => mocks.preview("Track this"));
+    }
+    await page.getByRole("button", { name: "Auto", exact: true }).click();
+    expect(mocks.microphoneRequests).toHaveLength(1);
+    const feed = (level: number, n: number) => {
+      for (let i = 0; i < n; i++) mocks.level(level);
+    };
+    using _timers = fakeTimers();
+    for (const cue of ["Send.", "Send now.", "Over!", "Roger", "10-4.", "ten four", "10:04"]) {
+      const message = "Track this, " + cue;
+      mocks.transcripts.push(message);
+      await act(async () => {
+        feed(0.3, 12);
+        mocks.preview("Do not send");
+        feed(0, 9);
+        expect(mocks.voice.state.phase).toBe("recording");
+        feed(0.3, 5);
+        mocks.preview(message);
+        feed(0.3, 2);
+        feed(0, 9);
+      });
+      expect(send).toHaveBeenLastCalledWith("Track this");
+      expect(mocks.committed).toHaveBeenLastCalledWith("Track this", { start: 10, end: 10 });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+    }
+    expect(send).toHaveBeenCalledTimes(7);
+    await act(async () => {
+      feed(0.3, 12);
+      mocks.preview("Look over");
+      feed(0, 3);
+      feed(0.8, 15);
+      feed(0.05, 20);
+    });
+    expect(scoreTurn).toHaveBeenCalledOnce();
+    expect(document.querySelector('button[aria-pressed="true"]')?.getAttribute("title")).toContain(
+      "unfinished thought",
+    );
+    await act(async () => {
+      feed(0, 180);
+    });
+    expect(document.body.textContent).toContain("Send in 8s");
+    expect(send).toHaveBeenCalledTimes(7);
+    const late = Promise.withResolvers<number>();
+    scoreTurn.mockReturnValueOnce(late.promise).mockResolvedValue(0.98);
+    await act(async () => {
+      feed(0.3, 10);
+      feed(0, 20);
+    });
+    await act(async () => {
+      feed(0.3, 10);
+      feed(0, 20);
+    });
+    await act(async () => {
+      late.resolve(0.1);
+      await late.promise;
+    });
+    await act(async () => {
+      feed(0, 180);
+    });
+    expect(send).toHaveBeenCalledTimes(8);
+    expect(send).toHaveBeenLastCalledWith("dictated");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    const request = "What do you want to do next?";
+    const repeated = request + " Send now. Send now send Send";
+    mocks.transcripts.push(repeated);
+    await act(async () => {
+      feed(0.3, 12);
+      mocks.preview("Send is not working");
+      mocks.preview("Do not send now.");
+      expect(mocks.voice.state.phase).toBe("recording");
+      mocks.preview(repeated);
+    });
+    expect(send).toHaveBeenCalledTimes(9);
+    expect(send).toHaveBeenLastCalledWith(request);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    // A quiet microphone can give Parakeet usable words without ever crossing
+    // the meter threshold. The last words may only arrive when we finalize.
+    mocks.transcripts.push("Try again. So now send now");
+    await act(async () => {
+      feed(0.01, 60);
+      mocks.preview("Try again.");
+      feed(0.01, 140);
+      mocks.preview("Try again. So now");
+      feed(0.01, 20);
+    });
+    expect(document.body.textContent).toContain("Send in 9s");
+    await act(async () => {
+      feed(0.01, 180);
+    });
+    expect(send).toHaveBeenCalledTimes(10);
+    expect(send).toHaveBeenLastCalledWith("Try again. So now");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    // Parakeet streams committed words before adding punctuation on finish.
+    const live = "Okay, I am trying again. This is my message where I try again. So now, send now";
+    mocks.transcripts.push(live + ".");
+    await act(async () => {
+      feed(0.01, 50);
+      mocks.preview("Okay, I am trying again");
+    });
+    expect(document.body.textContent).toContain("Auto on · Hearing words");
+    await act(async () => {
+      mocks.preview("", live);
+    });
+    expect(send).toHaveBeenCalledTimes(11);
+    expect(send).toHaveBeenLastCalledWith(
+      "Okay, I am trying again. This is my message where I try again. So now",
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(mocks.voice.state.phase).toBe("recording");
+    const revised = request + " Send now. Send now send Send is not working";
+    mocks.transcripts.push(revised);
+    await act(async () => {
+      mocks.preview(request + " Send now.");
+    });
+    expect(send).toHaveBeenCalledTimes(11);
+    expect(mocks.voice.state.phase).toBe("idle");
+    expect(mocks.committed).toHaveBeenLastCalledWith(revised, expect.anything());
+  },
+);
+
+it("shows live Apple text only in the recording composer and clears it on stop", async () => {
+  setup();
+  mocks.appleSpeech = true;
+  chooseAudioDestination({ kind: "device" });
+  await using _screen = await render(
+    <>
+      <Probe />
+      <ComposerDictationPreview ownerKey="draft" />
+      <ComposerDictationPreview ownerKey="other" />
+    </>,
+  );
+  await act(() => mocks.voice.start());
+  const previews = () => document.querySelectorAll("[data-chat-composer-voice-preview]");
+  expect(previews()).toHaveLength(1);
+  expect(previews()[0]?.textContent).toBe("still thinking");
+  expect(mocks.committed).not.toHaveBeenCalled();
+  await act(() => mocks.voice.stop());
+  expect(previews()).toHaveLength(0);
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
+});
 
 it.each([true])(
   "transcribes on this Mac with Apple Speech, never an environment, when available is %s",

@@ -1,6 +1,25 @@
 import { assert, describe, it } from "vite-plus/test";
 
-import { RECENT_THREAD_LIMIT, recentThreadList } from "./recentThreadVisits.logic";
+import {
+  RECENT_THREAD_LIMIT,
+  recentThreadList,
+  startupThreadKey,
+} from "./recentThreadVisits.logic";
+
+describe("startupThreadKey", () => {
+  const visible = [
+    { key: "mac:a", openedAt: 1 },
+    { key: "remote:a", openedAt: 2 },
+  ];
+  it("prefers this desktop's most recent available visit across environments", () => {
+    assert.equal(startupThreadKey(["deleted", "mac:a", "remote:a"], visible), "mac:a");
+    assert.isNull(startupThreadKey(["deleted"], visible));
+  });
+  it("migrates only previously opened threads on first launch", () => {
+    assert.equal(startupThreadKey([], visible), "remote:a");
+    assert.isNull(startupThreadKey([], [{ key: "mac:b", openedAt: 0 }]));
+  });
+});
 
 const candidates = (count: number) =>
   Array.from({ length: count }, (_, index) => ({ key: `f${index}`, recentUse: index }));

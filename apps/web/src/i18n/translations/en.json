@@ -1,6 +1,9 @@
 {
   "aba00bc39c08e837": ["Already added on ", ["environments"]],
   "6b938dd7b55e7e27": ["Not available on ", ["environments"]],
+  "aa52f99ee4167557": "Audio goes directly to OpenAI (gpt-live-1.2). Set OPENAI_API_KEY for the desktop app. Delegated requests go to this thread.",
+  "830bcb361efb40ca": "GPT-Live could not connect to OpenAI. Check your API key, billing, and model access.",
+  "b7bbae25bb81d7c2": "Set OPENAI_API_KEY for the desktop app to use GPT-Live directly.",
   "a412efdadf33bfca": "This model accepts audio. You can turn on raw audio in Voice settings.",
   "86e2b95d33827ca8": "Voice settings",
   "fb3692e31c480e22": "Record audio",
@@ -12738,5 +12741,6 @@
   "b6a3887f9f88accc": ["Mixed · connected on ", ["count"], " of ", ["total"]],
   "48f84d1e9a268072": ["Mixed · signed in on ", ["count"], " of ", ["total"]],
   "e093287cf174e3bb": "No permission to change it",
-  "2b2a670d42a82cb0": "Turned off"
+  "2b2a670d42a82cb0": "Turned off",
+  "1947da3f41ef8d54": "Microphone audio is sent to OpenAI while listening."
 }

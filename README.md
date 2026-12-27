@@ -1,27 +1,24 @@
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
-</p>
+# Agent Voice
 
-<h1 align="center">T3 Code</h1>
+Agent Voice is an unofficial source fork of [T3 Code](https://github.com/pingdotgg/t3code) for hands-free voice input on macOS. It is maintained independently of T3 Tools, Inc.
 
-<p align="center">The open-source control plane for coding agents.</p>
+The `t3-voice` branch contains the voice changes. The `main` branch mirrors upstream. For source setup, see the [development runbook](./docs/operations/00_development.md).
 
-<p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
-  <a href="./docs/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
-</p>
+## Upgrade the voice branch
 
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
-</p>
+Keep your worktree clean and make sure you have the latest published voice branch before rebasing.
+
+```sh
+git switch t3-voice
+git fetch origin
+git merge --ff-only origin/t3-voice
+git fetch upstream
+git rebase upstream/main
+```
+
+A fresh clone of this fork needs `git remote add upstream https://github.com/pingdotgg/t3code.git` once. Run the voice tests and build the desktop app before publishing the rebased branch with `git push --force-with-lease origin t3-voice`. Tag verified builds so they remain available after a rebase. To refresh the fork’s `main`, fast-forward it to `upstream/main` and push `main` to `origin`.
+
+## Upstream project
 
 T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
 

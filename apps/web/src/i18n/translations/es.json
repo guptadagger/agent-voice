@@ -1,6 +1,9 @@
 {
   "aba00bc39c08e837": ["Ya añadido en ", ["environments"]],
   "6b938dd7b55e7e27": ["No disponible en ", ["environments"]],
+  "aa52f99ee4167557": "El audio se envía directamente a OpenAI (gpt-live-1.2). Configura OPENAI_API_KEY para la aplicación de escritorio. Las solicitudes delegadas se envían a este hilo.",
+  "830bcb361efb40ca": "GPT-Live no pudo conectarse a OpenAI. Comprueba tu clave de API, la facturación y el acceso al modelo.",
+  "b7bbae25bb81d7c2": "Configura OPENAI_API_KEY para la aplicación de escritorio para usar GPT-Live directamente.",
   "a412efdadf33bfca": "Este modelo admite audio. Puedes activar el audio original en los ajustes de voz.",
   "86e2b95d33827ca8": "Ajustes de voz",
   "fb3692e31c480e22": "Grabar audio",
@@ -13272,5 +13275,6 @@
   "b6a3887f9f88accc": ["Mixto · conectado en ", ["count"], " de ", ["total"]],
   "48f84d1e9a268072": ["Mixto · sesión iniciada en ", ["count"], " de ", ["total"]],
   "e093287cf174e3bb": "Sin permiso para cambiarlo",
-  "2b2a670d42a82cb0": "Desactivado"
+  "2b2a670d42a82cb0": "Desactivado",
+  "1947da3f41ef8d54": "Durante la escucha, el audio del micrófono se envía a OpenAI."
 }

@@ -1,6 +1,9 @@
 {
   "aba00bc39c08e837": ["已添加到 ", ["environments"]],
   "6b938dd7b55e7e27": ["在 ", ["environments"], " 上不可用"],
+  "aa52f99ee4167557": "音频将直接发送到 OpenAI（gpt-live-1.2）。请为桌面应用设置 OPENAI_API_KEY。委派的请求将发送到当前对话。",
+  "830bcb361efb40ca": "GPT-Live 无法连接到 OpenAI。请检查 API 密钥、账单设置和模型访问权限。",
+  "b7bbae25bb81d7c2": "要直接使用 GPT-Live，请为桌面应用设置 OPENAI_API_KEY。",
   "a412efdadf33bfca": "此模型支持音频。你可以在语音设置中开启原始音频。",
   "86e2b95d33827ca8": "语音设置",
   "fb3692e31c480e22": "录音",
@@ -12299,5 +12302,6 @@
   "b6a3887f9f88accc": ["不一致 · 已连接 ", ["count"], " / ", ["total"]],
   "48f84d1e9a268072": ["不一致 · 已登录 ", ["count"], " / ", ["total"]],
   "e093287cf174e3bb": "无权更改",
-  "2b2a670d42a82cb0": "已关闭"
+  "2b2a670d42a82cb0": "已关闭",
+  "1947da3f41ef8d54": "监听期间，麦克风音频会发送给 OpenAI。"
 }

@@ -10,7 +10,10 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { stubGlobal } from "../../test/render";
 import { createBrowserPcmCapture } from "./browserPcmCapture";
-import { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
+import {
+  createAppleSpeechVoiceInputPlatform,
+  createBrowserVoiceInputPlatform,
+} from "./browserVoiceInput";
 
 vi.mock("../connection/runtime", async () => {
   const [{ Atom }, { layerRemoteHttpClient }] = await Promise.all([
@@ -233,8 +236,16 @@ it("streams the opening audio in order when the destination becomes ready during
   ready.resolve();
   await vi.waitFor(() => expect(feed).toHaveBeenCalledExactlyOnceWith(opening));
   microphone.feed(continuing);
+  expect(new Float32Array(platform.recentAudio().buffer)).toEqual(new Float32Array([0.1, 0.2]));
+  for (let i = 0; i < 17; i++) microphone.feed(new Float32Array(8000).fill(i));
+  const tail = new Float32Array(platform.recentAudio().buffer);
+  expect(tail).toHaveLength(128000);
+  expect(tail[0]).toBe(1);
+  expect(tail.at(-1)).toBe(16);
   await platform.recorder.stop();
-  expect(feed.mock.calls).toEqual([[opening], [continuing]]);
+  expect(platform.recentAudio()).toHaveLength(0);
+  expect(feed.mock.calls.slice(0, 2)).toEqual([[opening], [continuing]]);
+  expect(feed).toHaveBeenCalledTimes(19);
   expect(platform.recorder.uri).toBeNull();
   await expect(transcription.streaming?.finish({ signal: abort.signal })).resolves.toBe("hello");
 });
@@ -311,3 +322,53 @@ it.each([
     );
   },
 );
+
+it("Apple Speech previews keep recording through a pause and ignore late results after Stop", async () => {
+  using microphone = capture();
+  const late = Promise.withResolvers<{ ok: true; value: string }>();
+  const sizes: number[] = [];
+  using _desktop = stubGlobal("desktopBridge", {
+    appleSpeech: {
+      prepare: async () => ({ ok: true, value: "en-US" }),
+      transcribe: async ({ pcm }: { pcm: Uint8Array }) => {
+        sizes.push(pcm.byteLength);
+        if (sizes.length === 2) return late.promise;
+        return { ok: true, value: sizes.length === 1 ? "start" : "start and finish" };
+      },
+    },
+  });
+  const onText = vi.fn();
+  const platform = createAppleSpeechVoiceInputPlatform({
+    getStreamingEnabled: () => true,
+    hasAudioConsent: () => true,
+    getTranscriptionOptions: () => DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+    getMicrophoneId: () => "",
+    onLevel() {},
+    onText,
+    onError: vi.fn(),
+  });
+  const signal = new AbortController().signal;
+  const transcription = await platform.transcriber.prepare({ signal });
+  await platform.recorder.prepareToRecordAsync(signal);
+  platform.recorder.record();
+  await vi.waitFor(() => expect(transcription.locale).toBe("en-US"));
+  const speak = () => microphone.feed(new Float32Array(8000).fill(0.1));
+  for (let i = 0; i < 4; i++) speak();
+  await vi.waitFor(() =>
+    expect(onText).toHaveBeenCalledWith({ committed: "", tentative: "start" }),
+  );
+  for (let i = 0; i < 12; i++) microphone.feed(new Float32Array(8000));
+  for (let i = 0; i < 4; i++) speak();
+  expect(microphone.stopTrack).not.toHaveBeenCalled();
+  await platform.recorder.stop();
+  late.resolve({ ok: true, value: "stale" });
+  const uri = platform.recorder.uri;
+  if (!uri) throw new Error("Missing audio");
+  try {
+    await expect(transcription.transcribe(uri, { signal })).resolves.toBe("start and finish");
+    expect(sizes).toEqual([4 * 32000, 8 * 32000, 20 * 32000]);
+    expect(onText).toHaveBeenCalledTimes(1);
+  } finally {
+    platform.deleteRecording(uri);
+  }
+});

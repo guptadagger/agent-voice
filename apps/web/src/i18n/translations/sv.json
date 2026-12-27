@@ -1,6 +1,9 @@
 {
   "aba00bc39c08e837": ["Redan tillagd på ", ["environments"]],
   "6b938dd7b55e7e27": ["Inte tillgänglig på ", ["environments"]],
+  "aa52f99ee4167557": "Ljud skickas direkt till OpenAI (gpt-live-1.2). Ange OPENAI_API_KEY för skrivbordsappen. Delegerade förfrågningar skickas till den här tråden.",
+  "830bcb361efb40ca": "GPT-Live kunde inte ansluta till OpenAI. Kontrollera API-nyckeln, faktureringen och åtkomsten till modellen.",
+  "b7bbae25bb81d7c2": "Ange OPENAI_API_KEY för skrivbordsappen för att använda GPT-Live direkt.",
   "a412efdadf33bfca": "Den här modellen stöder ljud. Du kan aktivera originalljud i röstinställningarna.",
   "86e2b95d33827ca8": "Röstinställningar",
   "fb3692e31c480e22": "Spela in ljud",
@@ -13012,5 +13015,6 @@
   "b6a3887f9f88accc": ["Blandat · ansluten på ", ["count"], " av ", ["total"]],
   "48f84d1e9a268072": ["Blandat · inloggad på ", ["count"], " av ", ["total"]],
   "e093287cf174e3bb": "Ingen behörighet att ändra",
-  "2b2a670d42a82cb0": "Avstängd"
+  "2b2a670d42a82cb0": "Avstängd",
+  "1947da3f41ef8d54": "Under lyssningen skickas ljudet från mikrofonen till OpenAI."
 }

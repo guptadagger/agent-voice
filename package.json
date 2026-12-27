@@ -5,6 +5,9 @@
   "scripts": {
     "prepare": "vp config --no-agent",
     "dev": "node scripts/dev-runner.ts dev",
+    "voice:reload": "npm exec --yes --package=pnpm@12.26.0 -- node scripts/voice-reload.mjs",
+    "voice:compare": "node scripts/voice-compare.mjs",
+    "openrouter:check": "node scripts/openrouter-check.ts",
     "profile:startup": "node scripts/profile-startup.mjs",
     "dev:share": "node scripts/dev-runner.ts dev --share",
     "dev:server": "node scripts/dev-runner.ts dev:server",
@@ -68,6 +71,7 @@
   "devDependencies": {
     "@coderabbitai/config": "1.2.0",
     "@effect/tsgo": "0.80.0",
+    "@openrouter/sdk": "^1.5.260",
     "@shadcn/lint": "0.1.5",
     "@types/node": "catalog:",
     "knip": "6.53.0",
